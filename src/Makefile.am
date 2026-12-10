@@ -112,8 +112,6 @@ libfapolicyd_la_SOURCES = \
 	library/subject-attr.h \
 	library/subject.c \
 	library/subject.h \
-	library/stack.c \
-	library/stack.h \
 	library/string-util.c \
 	library/string-util.h \
 	library/trust-file.c \

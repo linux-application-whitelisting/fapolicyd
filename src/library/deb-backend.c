@@ -168,8 +168,8 @@ static int parse_filehash2(struct pkginfo *pkg, struct pkgbin *pkgbin)
  *
  * Paths excluded by fapolicyd-filter.conf are skipped before opening or
  * hashing the file, matching the rpm backend's trust-source pruning.
- * Returns the MD5 backend result for included paths, or MD5_BACKEND_SKIPPED
- * when the filter excludes the path.
+ * Returns the MD5 backend result for included paths, MD5_BACKEND_SKIPPED
+ * for excluded paths, or MD5_BACKEND_FATAL when traversal fails.
  */
 static md5_backend_result_t
 deb_add_file_to_backend(const char *path, const char *hash,
@@ -177,13 +177,10 @@ deb_add_file_to_backend(const char *path, const char *hash,
 {
   filter_rc_t f_res = filter_check(path);
 
-  if (f_res != FILTER_ALLOW) {
-    if (f_res == FILTER_ERR_DEPTH)
-      msg(LOG_WARNING,
-          "filter nesting exceeds MAX_FILTER_DEPTH for %s; excluding",
-          path);
+  if (f_res == FILTER_ERR_DEPTH)
+    return MD5_BACKEND_FATAL;
+  if (f_res != FILTER_ALLOW)
     return MD5_BACKEND_SKIPPED;
-  }
 
   return add_file_to_backend_by_md5(path, hash, hashtable, SRC_DEB,
                                     &deb_backend);

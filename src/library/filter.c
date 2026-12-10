@@ -27,18 +27,16 @@
  * -------
  *
  * Filters are stored in a tree.  Each node describes a path fragment and
- * whether it should be kept (ADD) or dropped (SUB).  The tree is walked using
- * an explicit stack rather than recursion.  Stack items track the current
- * filter node and an offset into the path being evaluated.
+ * whether it should be kept (ADD) or dropped (SUB). Match traversal uses an
+ * array-backed stack to track filter nodes and their offsets into the path.
  *
  * Traversal state is kept locally:
  *
  *  - filter_check() walks the tree comparing a path against the filters.
  *  - filter_load_file() tracks ancestors by their indentation level.
- *  - filter_destroy_obj() iteratively frees the tree.
- *
- * Using a stack keeps memory usage predictable and avoids deep recursion when
- * filters contain many nested paths.
+ *  - Counting and cleanup use recursion without heap allocations. The loader
+ *    checks MAX_FILTER_DEPTH before linking a node, so the bound also applies
+ *    when cleaning up a partially loaded tree.
  *
  * filter_check() is intentionally a read-only walk over the compiled filter
  * tree. Trust database imports are serialized today, but the tree is shared
@@ -60,7 +58,6 @@
 #include <limits.h>
 
 #include "filter.h"
-#include "stack.h"
 #include "message.h"
 #include "string-util.h"
 #include "paths.h"
@@ -82,8 +79,8 @@ void filter_set_trace(FILE *stream)
 
 
 static filter_t *filter_create_obj(void);
-static void filter_destroy_obj(filter_t *_filter);
-static size_t filter_count_nodes(filter_t *root);
+static void filter_destroy_obj(filter_t *filter);
+static size_t filter_count_nodes(const filter_t *root);
 
 typedef struct {
 	int offset;
@@ -140,76 +137,40 @@ static filter_t *filter_create_obj(void)
 }
 
 /*
- * filter_destroy_obj - free filter tree rooted at _filter
- * Uses an explicit stack to avoid deep recursion.
+ * filter_destroy_obj - free the tree rooted at filter without allocating.
+ * Recursion is bounded by MAX_FILTER_DEPTH in filter_load_file().
  */
-static void filter_destroy_obj(filter_t *_filter)
+static void filter_destroy_obj(filter_t *filter)
 {
-	if (_filter == NULL)
+	if (filter == NULL)
 		return;
 
-	filter_t *filter = _filter;
-	stack_t stack;
-	stack_init(&stack);
-
-	stack_push(&stack, filter);
-
-	while (!stack_is_empty(&stack)) {
-		filter = (filter_t*)stack_top(&stack);
-		if (filter->processed) {
-			(void)free(filter->path);
-			// assume that item->data is NULL (list nodes were
-			// cleared earlier)
-			list_empty(&filter->list);
-			(void)free(filter);
-			stack_pop(&stack);
-			continue;
-		}
-
-		list_item_t *item = list_get_first(&filter->list);
-		for (; item != NULL ; item = item->next) {
-				filter_t *next_filter = (filter_t*)item->data;
-				// we can use list_empty() later
-				// we dont want to free filter right now
-				// it will freed after popping
-				item->data = NULL;
-				stack_push(&stack, next_filter);
-		}
-		/* mark node as processed so it will be freed on next pass */
-		filter->processed = 1;
+	for (list_item_t *item = list_get_first(&filter->list); item;
+	     item = item->next) {
+		filter_destroy_obj((filter_t *)item->data);
+		/* The child has been freed. list_empty() frees its list node. */
+		item->data = NULL;
 	}
-	stack_destroy(&stack);
+	list_empty(&filter->list);
+	free(filter->path);
+	free(filter);
 }
 
 /*
  * filter_count_nodes - count filter nodes in a tree
  * @root: root node of filter tree
- * Returns number of nodes reachable from @root.
+ * Returns the number of nodes reachable from @root without allocating.
  */
-static size_t filter_count_nodes(filter_t *root)
+static size_t filter_count_nodes(const filter_t *root)
 {
-	size_t count = 0;
-	stack_t stack;
+	size_t count = 1;
 
 	if (root == NULL)
 		return 0;
 
-	stack_init(&stack);
-	stack_push(&stack, root);
-
-	while (!stack_is_empty(&stack)) {
-		filter_t *filter = (filter_t *)stack_top(&stack);
-		list_item_t *item;
-
-		stack_pop(&stack);
-		count++;
-
-		for (item = list_get_first(&filter->list); item != NULL;
-		     item = item->next)
-			stack_push(&stack, item->data);
-	}
-
-	stack_destroy(&stack);
+	for (const list_item_t *item = list_get_first(&root->list); item;
+	     item = item->next)
+		count += filter_count_nodes((const filter_t *)item->data);
 	return count;
 }
 
@@ -237,8 +198,7 @@ static int filter_stack_push(struct filter_stack *stack, filter_t *filter,
  * filter_check - compare path against loaded filters
  * @_path: full path of file to test
  * Returns FILTER_ALLOW if file should be kept, FILTER_DENY if it should be
- * dropped, or FILTER_ERR_DEPTH if traversal state cannot be allocated
- * (treated the same as a deny by callers to keep processing other paths).
+ * dropped, or FILTER_ERR_DEPTH when traversal cannot complete.
  */
 __attribute__((hot))
 filter_rc_t filter_check(const char *_path)
@@ -284,6 +244,7 @@ filter_rc_t filter_check(const char *_path)
 	stack.items = calloc(stack.capacity, sizeof(*stack.items));
 	if (stack.items == NULL) {
 		msg(LOG_ERR, "fapolicyd: cannot allocate filter traversal stack");
+		FILTER_TRACE("filter traversal failed\n");
 		return FILTER_ERR_DEPTH;
 	}
 
@@ -470,8 +431,9 @@ end:
 	else
 		FILTER_TRACE("%s\n", res == FILTER_ERR_DEPTH ?
 			     "filter traversal failed" : "default: exclude");
-	FILTER_TRACE("decision %s\n",
-		res == FILTER_ALLOW ? "include" : "exclude");
+	if (res != FILTER_ERR_DEPTH)
+		FILTER_TRACE("decision %s\n",
+			res == FILTER_ALLOW ? "include" : "exclude");
 	free(stack.items);
 	return res;
 }
@@ -484,6 +446,7 @@ end:
  * Initializes the filter module, loads the configuration, and walks the
  * supplied list. Any entry that is not allowed by the filter is removed.
  * Returns 0 on success and 1 if initialization, loading, or evaluation fails.
+ * On failure the caller must discard any entries left in the list.
  */
 int filter_prune_list(list_t *list, const char *path)
 {
@@ -508,10 +471,10 @@ int filter_prune_list(list_t *list, const char *path)
 			continue;
 		}
 
-		if (res == FILTER_ERR_DEPTH)
-			msg(LOG_WARNING,
-			    "filter nesting exceeds MAX_FILTER_DEPTH for %s; excluding",
-			    (char *)lptr->index);
+		if (res == FILTER_ERR_DEPTH) {
+			filter_destroy();
+			return 1;
+		}
 
 		if (prev)
 			prev->next = lptr->next;
@@ -790,14 +753,7 @@ good:
  * trick, maintain a small struct { size_t pos; char saved; } stack
  * and restore the byte after fnmatch.
  *
- * 3. Reset node flags with a generation counter
- * Give filter_t a 32-bit vis_tag and increment a global visit_id each
- * time filter_check() starts.
- * A node is “visited” when vis_tag == visit_id; no memory writes are
- * needed to “unvisit” between calls, eliminating persistent
- * matched/processed state and making the code thread-friendly.
- *
- * 4. Group children into two vectors
+ * 3. Group children into two vectors
  * On load, partition each node’s children into
  * • “literal” (no wildcard)
  * • “pattern” (has wildcard)
@@ -806,18 +762,18 @@ good:
  * ROI: most look-ups stop after a logarithmic search without polling
  * wildcard siblings.
  *
- * 5. Build a prefix-trie
+ * 4. Build a prefix-trie
  * Instead of a general linked list, compile the filter into a radix tree
  * keyed by path components.
  * Each node then needs at most one comparison per component; backtracking
  * is unnecessary. Memory usage stays modest because rules share prefixes.
  *
- * 6. Pre-compile glob patterns into DFA
+ * 5. Pre-compile glob patterns into DFA
  * Libraries like libglob/libtre can compile POSIX globs into a mini-automaton.
  * The matcher then advances the DFA over the path once, rather than
  * calling fnmatch() repeatedly.
  *
- * 7. Batch evaluation / directory memoisation
+ * 6. Batch evaluation / directory memoisation
  * When scanning entire RPM databases the same directory prefix recurs
  * thousands of times (/usr/lib/ vs. every .so).
  * Cache the verdict for each directory path; skip evaluation for children

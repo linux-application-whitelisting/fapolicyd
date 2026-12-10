@@ -635,13 +635,12 @@ int trust_file_update_path(const char *fpath, const char *path, bool use_filter)
 		if (!strncmp(lptr->index, path, path_len)) {
 			if (use_filter) {
 				filter_rc_t f_res = filter_check(lptr->index);
-				if (f_res != FILTER_ALLOW) {
-					if (f_res == FILTER_ERR_DEPTH)
-						msg(LOG_WARNING,
-						    "filter nesting exceeds MAX_FILTER_DEPTH for %s; excluding",
-						    (char *)lptr->index);
-					continue;
+				if (f_res == FILTER_ERR_DEPTH) {
+					list_empty(&list);
+					return -1;
 				}
+				if (f_res != FILTER_ALLOW)
+					continue;
 			}
 			char *new_data = make_data_string(lptr->index);
 			if (!new_data) {

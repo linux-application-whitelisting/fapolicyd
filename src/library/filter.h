@@ -48,8 +48,8 @@ typedef struct _filter
 	size_t len;
 	long line_number;	/* source location for load-time diagnostics */
 	/*
-	 * filter_check() treats loaded filters as immutable. These flags are
-	 * reserved for destructive/internal tree walks that own the tree.
+	 * filter_check() treats loaded filters as immutable. Its matching flags
+	 * are stored in the traversal stack.
 	 */
 	int processed;
 	int matched;
@@ -63,7 +63,7 @@ extern filter_t *global_filter;
 #define MAX_FILTER_DEPTH 64
 #endif
 
-/* filter_check return codes (depth errors exclude the path) */
+/* filter_check return codes. Traversal failures abort the import. */
 typedef enum {
 	FILTER_DENY = 0,
 	FILTER_ALLOW = 1,
