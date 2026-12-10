@@ -135,21 +135,29 @@ int parse_filehash_buffer(struct varbuf *buf, struct pkginfo *pkg,
   return 0;
 }
 
-void parse_filehash2(struct pkginfo *pkg, struct pkgbin *pkgbin)
+/* Return zero for valid or absent checksums, nonzero on read or parse failure. */
+static int parse_filehash2(struct pkginfo *pkg, struct pkgbin *pkgbin)
 {
   const char *hashfile;
   struct varbuf buf = VARBUF_INIT;
   struct dpkg_error err = DPKG_ERROR_INIT;
+  int rc = 0;
 
   hashfile = pkg_infodb_get_file(pkg, pkgbin, HASHFILE);
 
-  if (file_slurp(hashfile, &buf, &err) < 0 && err.syserrno != ENOENT)
-    msg(LOG_ERR, "loading control file '%s' for package '%s'", HASHFILE,
-        pkg_name(pkg, pnaw_nonambig));
+  if (file_slurp(hashfile, &buf, &err) < 0) {
+    if (err.syserrno != ENOENT) {
+      msg(LOG_ERR, "loading control file '%s' for package '%s'", HASHFILE,
+          pkg_name(pkg, pnaw_nonambig));
+      rc = 1;
+    }
+  } else if (buf.used > 0) {
+    rc = parse_filehash_buffer(&buf, pkg, pkgbin);
+  }
 
-  if (buf.used > 0) parse_filehash_buffer(&buf, pkg, pkgbin);
-
+  dpkg_error_destroy(&err);
   varbuf_destroy(&buf);
+  return rc;
 }
 
 // End of functions copied from dpkg.
@@ -230,8 +238,9 @@ int do_deb_load_list(const conf_t *conf, int memfd)
       pkg_infodb_get_file(package, &package->installed, control_file);
     ensure_packagefiles_available(package);
 
-    // Should not need this copy of code ...
-    parse_filehash2(package, &package->installed);
+    rc = parse_filehash2(package, &package->installed);
+    if (rc)
+      goto out;
 
     // This is causing segfault in linked lib :/
     // parse_filehash(package, &package->installed);
