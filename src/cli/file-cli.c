@@ -54,11 +54,19 @@ static list_t add_list;
 
 
 
+/* Collect regular files and stop if the directory walk is incomplete. */
 static int ftw_add_list_append(const char *fpath,
 		const struct stat *sb __attribute__ ((unused)),
 		int typeflag,
 		struct FTW *ftwbuf __attribute__ ((unused)))
 {
+	if (typeflag == FTW_DNR || typeflag == FTW_NS) {
+		msg(LOG_ERR, "Cannot %s %s",
+		    typeflag == FTW_DNR ? "read directory" : "stat", fpath);
+		errno = EIO;
+		return FTW_STOP;
+	}
+
 	if (typeflag == FTW_F) {
 		if (S_ISREG(sb->st_mode)) {
 			char *tmp = strdup(fpath);
