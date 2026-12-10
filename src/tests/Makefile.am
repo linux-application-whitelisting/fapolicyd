@@ -30,7 +30,7 @@ check_PROGRAMS = avl_test gid_proc_test uid_proc_test escape_test \
 attr_sets_test elf_file_test fd_fgets_test file_type_detect_test \
 file_hash_test \
 rules_test policy_reload_test policy_concurrent_test failure_action_test \
-queue_test event_test message_test \
+queue_test event_test message_test llist_test \
 trustdb_format_test trustdb_lmdb_test lru_test notify_test \
 decision_defer_test decision_config_test \
 decision_timing_report_test daemon_config_test ignore_mounts_risk_test
@@ -56,6 +56,8 @@ file_type_detect_test_SOURCES = file_type_detect_test.c test-stubs.c
 file_type_detect_test_LDADD = ${top_builddir}/src/.libs/libfapolicyd.la
 file_hash_test_SOURCES = file_hash_test.c test-stubs.c
 file_hash_test_LDADD = ${top_builddir}/src/.libs/libfapolicyd.la
+llist_test_SOURCES = llist_test.c test-stubs.c
+llist_test_LDADD = ${top_builddir}/src/.libs/libfapolicyd.la
 ignore_mounts_risk_test_SOURCES = ignore_mounts_risk_test.c test-stubs.c
 ignore_mounts_risk_test_LDADD = ${top_builddir}/src/.libs/libfapolicyd.la
 ignore_mounts_risk_test_CPPFLAGS = \

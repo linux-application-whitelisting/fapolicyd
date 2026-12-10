@@ -70,6 +70,8 @@ int list_prepend(list_t *list, const char *index, const char *data)
 
 	item->next = list->first;
 	list->first = item;
+	if (item->next == NULL)
+		list->last = item;
 
 	++list->count;
 	return 0;
@@ -152,10 +154,14 @@ int list_remove(list_t *list, const char *str)
 
 void list_merge(list_t *dest, list_t *src)
 {
+	if (!src->first)
+		return;
+
 	if (!dest->last) {
 		*dest = *src;
 	} else {
 		dest->last->next = src->first;
+		dest->last = src->last;
 		dest->count += src->count;
 	}
 	list_init(src);
