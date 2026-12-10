@@ -412,8 +412,11 @@ int do_rpm_load_list(const conf_t *conf, int memfd)
 			}
 
 			const char *file_name = strdup(tmp);
-			if (file_name == NULL)
-				continue;
+			if (file_name == NULL) {
+				msg(LOG_ERR, "Out of memory copying path %s", tmp);
+				rc = 1;
+				goto out;
+			}
 
 			trustdb_size_t sz = get_file_size_rpm();
 			int len;
@@ -441,10 +444,13 @@ int do_rpm_load_list(const conf_t *conf, int memfd)
 					tsource,
 					sz,
 					sha) == -1) {
-				data = NULL;
-			}
-
-			if (data) {
+				msg(LOG_ERR,
+				    "Out of memory formatting trust data for %s",
+				    file_name);
+				free((void *)file_name);
+				rc = 1;
+				goto out;
+			} else {
 				// getting rid of the duplicates
 				struct _hash_record *rcd = NULL;
 				char key[4096];
@@ -492,8 +498,6 @@ int do_rpm_load_list(const conf_t *conf, int memfd)
 					free((void*)file_name);
 					free((void*)data);
 				}
-			} else {
-				free((void*)file_name);
 			}
 		}
 	}
