@@ -1,3 +1,5 @@
+2.0.4
+
 2.0.3
 - Avoid crashes when files shrink during hashing or startup paths are missing
 - Deny with configured logging when an otherwise matching rule lacks event data
