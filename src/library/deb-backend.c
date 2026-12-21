@@ -235,6 +235,13 @@ int do_deb_load_list(const conf_t *conf, int memfd)
       pkg_infodb_get_file(package, &package->installed, control_file);
     ensure_packagefiles_available(package);
 
+    // Filesystem nodes can be shared by packages; hashes cannot.
+    for (struct fsys_namenode_list *file = package->files; file;
+         file = file->next) {
+      file->namenode->oldhash = NULL;
+      file->namenode->newhash = NULL;
+    }
+
     rc = parse_filehash2(package, &package->installed);
     if (rc)
       goto out;
