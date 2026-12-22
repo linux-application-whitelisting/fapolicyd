@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <pwd.h>
 #include <grp.h>
 #include <ctype.h>
@@ -1558,6 +1559,58 @@ static int path_set_match(attr_sets_entry_t *set, const char *path)
  *    Springs to life without ever being an object. Becomes STATE_NORMAL.
  */
 
+/*
+ * Test hook: unit tests cannot point /proc/<pid>/exe at the runtime
+ * loader, so they install a fixed answer for the live exe
+ * confirmation. NULL uses the live exe. The answer is thread local so
+ * one decision worker cannot observe another worker's confirmation,
+ * and production threads never write it.
+ */
+static _Thread_local const char *test_pattern_exe_value = NULL;
+
+/*
+ * set_pattern_exe_answer - install the unit test exe confirmation.
+ * @exe: fixed answer for the live loader check, or NULL to use the
+ * live exe.
+ * Returns nothing.
+ */
+void set_pattern_exe_answer(const char *exe)
+{
+	test_pattern_exe_value = exe;
+}
+
+/*
+ * subject_exe_is_loader - confirm the subject process runs the loader.
+ * @pid: process id from the permission event.
+ *
+ * path1 == SYSTEM_LD_SO alone is not proof that the loader was executed.
+ * When the binary's exec events are lost across a fanotify mark transition
+ * (daemon start, mount churn, restart gap), the interpreter event is the
+ * first one seen and the subject is rebuilt with path1 = the loader even
+ * though a normal program was executed. The live exe link settles it:
+ * while execve is in flight /proc/<pid>/exe still names the previous
+ * binary, and after a genuine loader run it names the loader itself.
+ *
+ * Returns 1 when the subject exe is the loader, 0 otherwise. A process
+ * that already exited reads as 0: a genuine loader always blocks on its
+ * own first open of the program it loads, so live detection never
+ * depends on a dead subject.
+ */
+static int subject_exe_is_loader(pid_t pid)
+{
+	char buf[PATH_MAX+1];
+	char *exe;
+
+	if (unlikely(test_pattern_exe_value))
+		return strcmp(test_pattern_exe_value, SYSTEM_LD_SO) == 0;
+
+	exe = get_program_from_pid(pid, sizeof(buf), buf);
+	if (exe == NULL)
+		return 0;
+
+	return strcmp(exe, SYSTEM_LD_SO) == 0;
+}
+
 // Returns 0 if no match, 1 if a match, -1 on error
 static int subj_pattern_test(const subject_attr_t *s, event_t *e)
 {
@@ -1585,10 +1638,19 @@ static int subj_pattern_test(const subject_attr_t *s, event_t *e)
 			goto make_decision;
 		} else if (pinfo->state == STATE_STATIC_PARTIAL)
 			goto make_decision;
-		else if ((e->type & FAN_OPEN_EXEC_PERM) && pinfo->path1 &&
-				strcmp(pinfo->path1, SYSTEM_LD_SO) == 0) {
+		/*
+		 * A loader first path only classifies the subject as ld.so
+		 * once the live exe agrees. During an execve the exe link
+		 * still names the previous binary, so the interpreter event
+		 * of a normal program whose binary exec events were lost
+		 * across a mark transition cannot confirm. A genuine loader
+		 * run confirms from its first open of the program it loads.
+		 */
+		else if (pinfo->path1 &&
+				strcmp(pinfo->path1, SYSTEM_LD_SO) == 0 &&
+				subject_exe_is_loader(e->pid)) {
 			pinfo->state = STATE_LD_SO;
-			msg(LOG_DEBUG, "pid %d ld.so exec path1=%s path2=%s",
+			msg(LOG_DEBUG, "pid %d ld.so subject path1=%s path2=%s",
 			    pinfo->pid, pinfo->path1 ? pinfo->path1 : "(null)",
 			    pinfo->path2 ? pinfo->path2 : "(null)");
 			goto make_decision;
@@ -1606,12 +1668,15 @@ static int subj_pattern_test(const subject_attr_t *s, event_t *e)
 		}
 
 		// Pattern detection is only static or not, ld.so started or
-		// not. That means everything else is normal.
-		if (strcmp(pinfo->path1, SYSTEM_LD_SO) == 0) {
-			// First thing is ld.so when its used - detected above
+		// not. That means everything else is normal. A loader first
+		// path without a live loader exe means the binary's exec
+		// events were lost across a mark transition; classify the
+		// subject as the normal program it really is.
+		if (strcmp(pinfo->path1, SYSTEM_LD_SO) == 0 &&
+				subject_exe_is_loader(e->pid)) {
 			pinfo->state = STATE_LD_SO;
-		msg(LOG_DEBUG, "pid %d ld.so early path1=%s path2=%s",
-		    pinfo->pid, pinfo->path1, pinfo->path2);
+			msg(LOG_DEBUG, "pid %d ld.so full path1=%s path2=%s",
+			    pinfo->pid, pinfo->path1, pinfo->path2);
 		} else    // To get here, pgm matched path1
 			pinfo->state = STATE_NORMAL;
 	}

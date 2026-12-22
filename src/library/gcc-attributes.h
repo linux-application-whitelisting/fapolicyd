@@ -86,4 +86,16 @@
 # define __wur
 #endif
 
+/* Branch prediction hints. The fallbacks keep the semantics unchanged
+ * for compilers without __builtin_expect. */
+#ifndef unlikely
+#  if defined __GNUC__ || defined __clang__
+#    define unlikely(x) __builtin_expect(!!(x), 0)
+#    define likely(x) __builtin_expect(!!(x), 1)
+#  else
+#    define unlikely(x) (x)
+#    define likely(x) (x)
+#  endif
+#endif
+
 #endif
