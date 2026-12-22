@@ -900,11 +900,13 @@ static void test_ld_so_path_rules(void)
 * state: startup-pattern state for the synthetic event
 * elf_info: ELF classification flags for the synthetic event
 * path1: first startup path recorded for the synthetic event
+* subject_exe: answer for the live exe confirmation of the subject
 *
 * Returns: the decision produced by the parsed rule.
 */
 static decision_t evaluate_pattern_rule(const char *rule, state_t state,
-					uint32_t elf_info, const char *path1)
+					uint32_t elf_info, const char *path1,
+					const char *subject_exe)
 {
 	char err[ERRBUF];
 	llist l;
@@ -917,7 +919,13 @@ static decision_t evaluate_pattern_rule(const char *rule, state_t state,
 		error(1, 0, "pattern rule parse failed: %s", err);
 
 	prep_pattern_event(&e, state, elf_info, path1);
-	decision = evaluate(&l, &e);
+	{
+		extern void set_pattern_exe_answer(const char *exe);
+
+		set_pattern_exe_answer(subject_exe);
+		decision = evaluate(&l, &e);
+		set_pattern_exe_answer(NULL);
+	}
 	free_event(&e);
 	rules_clear(&l);
 	return decision;
@@ -949,28 +957,53 @@ static void test_pattern_outcome_rules(void)
 	rules_clear(&l);
 
 	if (evaluate_pattern_rule("allow perm=any pattern=normal : all",
-				  STATE_BAD_ELF, HAS_ERROR, "/usr/bin/app") != DENY)
+				  STATE_BAD_ELF, HAS_ERROR, "/usr/bin/app",
+				  NULL) != DENY)
 		error(1, 0, "cached ELF error became a nonmatch");
 
 	if (evaluate_pattern_rule("allow perm=any pattern=normal : all",
 				  STATE_FULL, IS_ELF|HAS_DYNAMIC,
-				  "/usr/bin/dynamic-app") != ALLOW)
+				  "/usr/bin/dynamic-app", NULL) != ALLOW)
 		error(1, 0, "normal pattern rule did not allow");
 
 	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
 				  STATE_FULL, IS_ELF|HAS_DYNAMIC,
-				  SYSTEM_LD_SO) != DENY)
+				  SYSTEM_LD_SO, SYSTEM_LD_SO) != DENY)
 		error(1, 0, "ld_so pattern rule did not deny");
 
 	if (evaluate_pattern_rule("deny perm=any pattern=static : all",
 				  STATE_COLLECTING, IS_ELF,
-				  "/usr/bin/static-app") != DENY)
+				  "/usr/bin/static-app", NULL) != DENY)
 		error(1, 0, "static pattern rule did not deny");
 
 	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
 				  STATE_FULL, IS_ELF|HAS_DYNAMIC,
-				  "/usr/bin/dynamic-app") != NO_OPINION)
+				  "/usr/bin/dynamic-app", NULL) != NO_OPINION)
 		error(1, 0, "ld_so pattern matched normal startup");
+
+	/*
+	 * A subject whose first path is the loader but whose live exe is a
+	 * normal program is the mark-transition false positive: the binary
+	 * exec events were lost and the interpreter event rebuilt the
+	 * subject. The pattern must not deny it.
+	 */
+	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
+				  STATE_FULL, IS_ELF|HAS_DYNAMIC,
+				  SYSTEM_LD_SO, "/usr/bin/python3.9") !=
+								NO_OPINION)
+		error(1, 0, "ld_so pattern matched a lost-exec subject");
+
+	/* Mid-startup the live exe still names the previous binary. */
+	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
+				  STATE_COLLECTING, IS_ELF|HAS_DYNAMIC,
+				  SYSTEM_LD_SO, "/usr/bin/bash") != NO_OPINION)
+		error(1, 0, "ld_so pattern matched an in-flight exec");
+
+	/* A confirmed loader subject denies from its first event. */
+	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
+				  STATE_COLLECTING, IS_ELF|HAS_DYNAMIC,
+				  SYSTEM_LD_SO, SYSTEM_LD_SO) != DENY)
+		error(1, 0, "confirmed loader subject did not deny");
 }
 
 /*
