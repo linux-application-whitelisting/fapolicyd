@@ -246,6 +246,20 @@ int do_deb_load_list(const conf_t *conf, int memfd)
     if (rc)
       goto out;
 
+    for (const struct conffile *cf = package->installed.conffiles; cf;
+         cf = cf->next) {
+#ifdef HAVE_STRUCT_CONFFILE_FLAGS
+      if (cf->flags & (CONFFILE_OBSOLETE | CONFFILE_REMOVE_ON_UPGRADE))
+#else
+      if (cf->obsolete || cf->remove_on_upgrade)
+#endif
+        continue;
+      if (cf->hash == NULL || strlen(cf->hash) != kMd5HexSize)
+        continue;
+      struct fsys_namenode *namenode = fsys_hash_find_node(cf->name, 0);
+      namenode->oldhash = cf->hash;
+    }
+
     // This is causing segfault in linked lib :/
     // parse_filehash(package, &package->installed);
     // ensure_diversions();
