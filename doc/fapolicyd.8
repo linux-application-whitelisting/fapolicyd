@@ -104,6 +104,16 @@ the
 .B fagenrules
 man page for more information.
 
+During startup, fapolicyd begins watching files before loading the initial
+trust database. It allows requests while collecting process startup patterns.
+An application already starting when monitoring begins can appear to have
+invoked the runtime linker directly. Once the trust database is ready,
+the daemon signals readiness and applies the configured policy to new
+decisions, including requests still waiting in a queue. A worker that
+has already begun a startup decision finishes it under the startup rules.
+Before its first policy decision, each worker discards provisional linker
+matches and retains all other process state.
+.PP
 When built with systemd watchdog support, the packaged service uses
 .B Type=notify
 and starts fapolicyd with

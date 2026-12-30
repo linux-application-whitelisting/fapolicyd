@@ -68,6 +68,7 @@
 #include <ctype.h>
 #include <time.h>
 #include "conf.h"
+#include "daemon-state.h"
 #include "decision-config.h"
 #include "decision-worker.h"
 #include "escape.h"
@@ -82,7 +83,7 @@
 #define KERNEL_OVERFLOW_LOG_INTERVAL 60
 
 // External variables
-extern atomic_bool stop, run_stats;
+extern atomic_bool run_stats;
 extern conf_t config;
 
 // Local variables
@@ -577,7 +578,8 @@ void handle_events(void)
 						if (enqueue_errno != ESHUTDOWN)
 							failure_action_record(
 							    FAILURE_REASON_QUEUE_FULL);
-						if (decision_config_permissive(NULL))
+						if (daemon_state() == DAEMON_STARTING ||
+						    decision_config_permissive(NULL))
 							decision = FAN_ALLOW;
 						/*
 						 * Answer before syslog:

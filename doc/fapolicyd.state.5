@@ -19,6 +19,17 @@ drill-down fields are indented by two spaces under the related section.
 .SH STATE REPORT
 .SS Operating mode
 .TP
+.B Daemon state
+.B STARTING
+means that the daemon is collecting process startup information while it
+builds the initial trust database. Permission requests are allowed during
+collection. Trust database statistics become available when the daemon is
+.BR OPERATIONAL ,
+which means the configured policy applies to new decisions.
+Configuration, rule and trust database reloads leave the daemon operational.
+.B STOPPING
+means that shutdown has been requested.
+.TP
 .B Permissive
 Whether the daemon is running in permissive mode. In permissive mode, policy
 denials are reported as denied decisions, but the response sent to the kernel

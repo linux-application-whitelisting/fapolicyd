@@ -748,6 +748,27 @@ static struct proc_info *subject_slot_info(unsigned int slot)
 }
 
 /*
+ * event_finish_startup - discard provisional loader matches on this worker.
+ * Returns nothing. A mark installed mid-exec can make the interpreter look
+ * like the first executable. Keep all other subjects, especially those still
+ * waiting for their interpreter, so enforcement can finish their patterns.
+ */
+void event_finish_startup(void)
+{
+	Queue *cache = subj_cache;
+
+	for (unsigned int slot = 0; slot < cache->total; slot++) {
+		struct proc_info *info = subject_slot_info(slot);
+
+		if (info && info->state == STATE_LD_SO) {
+			/* lru_evict requires its target at the front. */
+			check_lru_cache(cache, slot);
+			lru_evict(cache, slot);
+		}
+	}
+}
+
+/*
  * subject_slot_state - return the cached subject state for one slot.
  * @slot: subject cache slot to inspect.
  * @pid: optional destination for the cached pid.

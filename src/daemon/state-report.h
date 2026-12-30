@@ -13,6 +13,7 @@
 #define STATE_REPORT_HEADER
 
 #include "conf.h"
+#include "daemon-state.h"
 #include "database.h"
 #include "failure-action.h"
 #include <stdbool.h>
@@ -26,6 +27,7 @@ enum state_report_reason {
 };
 
 struct state_report_operating_mode {
+	enum daemon_state state;
 	bool permissive;
 	const char *integrity;
 	const char *reset_strategy;

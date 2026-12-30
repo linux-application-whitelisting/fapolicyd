@@ -159,6 +159,7 @@ fapolicyd_SOURCES = \
 	daemon/fanotify-fs-error.c \
 	daemon/fanotify-fs-error.h \
 	daemon/fapolicyd.c \
+	daemon/daemon-state.h \
 	daemon/decision-worker.c \
 	daemon/decision-worker.h \
 	daemon/mounts.c \

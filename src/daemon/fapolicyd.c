@@ -58,6 +58,7 @@
 #include "database.h"
 #include "message.h"
 #include "daemon-config.h"
+#include "daemon-state.h"
 #include "decision-config.h"
 #include "decision-timing.h"
 #include "conf.h"
@@ -77,6 +78,7 @@ const char* mounts = MOUNTS_FILE;
 
 // Signal handler notifications
 atomic_bool stop = false, hup = false, run_stats = false;
+atomic_bool daemon_ready;
 atomic_uint signal_report_requests;
 atomic_uint signal_report_intent;
 atomic_uint signal_report_reset_requests;
@@ -1120,7 +1122,8 @@ void do_state_report(FILE *f, int shutdown)
 	failure_action_metrics_t failures;
 	decision_metrics_t decisions;
 	const char *reset_ptr;
-	struct state_report_operating_mode mode;
+	struct state_report_operating_mode mode = { 0 };
+	bool ready;
 
 	if (f == NULL)
 		return;
@@ -1132,6 +1135,9 @@ void do_state_report(FILE *f, int shutdown)
 	failure_action_snapshot(&failures, 0);
 	getDecisionMetrics(&decisions);
 
+	/* Startup sizing and migration can still be changing the database. */
+	mode.state = daemon_state();
+	ready = mode.state != DAEMON_STARTING && daemon_ready;
 	mode.permissive = decision_config_permissive(decision_config);
 	mode.integrity = ptr;
 	mode.reset_strategy = reset_ptr;
@@ -1140,7 +1146,8 @@ void do_state_report(FILE *f, int shutdown)
 	mode.config_effective_since =
 		decision_config_effective_since(decision_config);
 	mode.ruleset_effective_since = decisions.ruleset_effective_since;
-	database_generation_snapshot(&mode.trust_db);
+	if (ready)
+		database_generation_snapshot(&mode.trust_db);
 	mode.config = &config;
 	state_report_operating_mode(f, &mode);
 
@@ -1155,10 +1162,12 @@ void do_state_report(FILE *f, int shutdown)
 	fprintf(f, "Per worker q_size: %u\n", config.q_size);
 	fanotify_defer_config_report(f);
 	do_cache_config_report(f);
-	database_config_report(f);
+	if (ready)
+		database_config_report(f);
 
 	fprintf(f, "\nResource utilization:\n");
-	database_utilization_report(f, &config);
+	if (ready)
+		database_utilization_report(f, &config);
 	do_cache_utilization_report(f);
 #ifdef HAVE_MALLINFO2
 	memory_use_report(f);
@@ -1350,9 +1359,26 @@ out:
 	return result;
 }
 
+/*
+ * build_startup_database - load trust while main answers permission events.
+ * The daemon and its package helpers can themselves open watched files.
+ * Store success or failure in the caller's atomic integer and return NULL.
+ */
+static void *build_startup_database(void *arg)
+{
+	atomic_int *result = arg;
+	int rc = init_database(&config);
+
+	atomic_store(result, rc ? 1 : 0);
+	return NULL;
+}
+
 int main(int argc, const char *argv[])
 {
 	struct pollfd pfd[4];
+	pthread_t database_thread;
+	atomic_int database_result = EINPROGRESS;
+	bool startup_pending = false;
 	struct sigaction sa;
 	struct rlimit limit;
 	sigset_t control_signals;
@@ -1619,17 +1645,6 @@ int main(int argc, const char *argv[])
 		exit(1);
 	}
 
-	// Init the database
-	if (init_database(&config)) {
-		destroy_event_system();
-		destroy_rules();
-		destroy_fs_list(&filesystems);
-		destroy_fs_list(&ignored_mounts);
-		free_daemon_config(&config);
-		remove_pid_file();
-		exit(1);
-	}
-
 	// Init the file test libraries
 	if (file_init()) {
 		// file_init cleans up on failure - skip
@@ -1648,7 +1663,6 @@ int main(int argc, const char *argv[])
 		msg(LOG_ERR, "Cannot open mounts file %s (%s)",
 			mounts, strerror(errno));
 		file_close();
-		close_database();
 		destroy_event_system();
 		destroy_rules();
 		destroy_fs_list(&filesystems);
@@ -1662,7 +1676,6 @@ int main(int argc, const char *argv[])
 		msg(LOG_ERR, "Cannot initialize watched mount list");
 		close(pfd[0].fd);
 		file_close();
-		close_database();
 		destroy_event_system();
 		destroy_rules();
 		destroy_fs_list(&filesystems);
@@ -1710,21 +1723,24 @@ int main(int argc, const char *argv[])
 	}
 #endif
 
-	msg(LOG_INFO, "Starting to listen for events");
-	if (systemd_notify_ready()) {
-		if (errno == EAGAIN || errno == EWOULDBLOCK)
-			ready_pending = true;
-		else
-			msg(LOG_WARNING,
-			    "Cannot notify systemd that startup is complete");
+	rc = pthread_create(&database_thread, NULL, build_startup_database,
+			    &database_result);
+	if (rc) {
+		msg(LOG_ERR, "Cannot start trust database thread (%s)",
+		    strerror(rc));
+		exit_status = 1;
+		goto shutdown;
 	}
+	startup_pending = true;
 	while (!stop) {
-		if (hup) {
+		if (hup && daemon_state() == DAEMON_OPERATIONAL) {
 			hup = false;
 			msg(LOG_DEBUG, "Got SIGHUP");
 			maybe_start_reconfigure_thread();
 		}
-		rc = poll(pfd, pfd_count, ready_pending ? 250 : -1);
+		/* Check database progress even when no events arrive. */
+		rc = poll(pfd, pfd_count, startup_pending ? 50 :
+			  ready_pending ? 250 : -1);
 
 #ifdef DEBUG
 		msg(LOG_DEBUG, "Main poll interrupted");
@@ -1732,33 +1748,9 @@ int main(int argc, const char *argv[])
 		if (rc < 0) {
 			if (errno == EINTR)
 				continue;
-			else {
-				int poll_errno = errno;
-
-				stop = true;
-		/*
-		 * The main loop is the only reader of the fanotify
-		 * permission group. The update thread can open watched
-		 * files during a trust reload; those same-process opens are
-		 * allowed only after handle_events() reads their permission
-		 * events. Once poll fails, joining that thread while the
-		 * group is still live can therefore wait forever.
-		 *
-		 * Close the group before any shutdown work that may wait.
-		 * Closing it removes the marks and allows all outstanding
-		 * permission events. Unmarking alone is insufficient because
-		 * an event already queued still needs a reply or a group
-		 * close. nudge_queue() only wakes decision workers, while
-		 * close_database() joins the update thread, so neither call
-		 * may precede this early close.
-		 */
-				fanotify_close_for_shutdown();
-				nudge_queue();
-				close_database();
-				msg(LOG_ERR, "Poll error (%s)\n",
-					strerror(poll_errno));
-				exit(1);
-			}
+			msg(LOG_ERR, "Poll error (%s)", strerror(errno));
+			exit_status = 1;
+			break;
 		} else if (rc > 0) {
 			int signal_fd_error = 0;
 
@@ -1809,6 +1801,26 @@ int main(int argc, const char *argv[])
 			sigaction(SIGINT, &sa, NULL);
 #endif
 		}
+		/*
+		 * Check after both timeouts and event batches. Busy systems
+		 * can go the whole startup without a single poll timeout.
+		 */
+		if (startup_pending && database_result != EINPROGRESS) {
+			pthread_join(database_thread, NULL);
+			startup_pending = false;
+			if (database_result) {
+				msg(LOG_ERR, "Trust database startup failed");
+				exit_status = 1;
+				break;
+			}
+			if (stop)
+				break;
+			daemon_ready = true;
+			atomic_store(&run_stats, true);
+			nudge_queue();
+			msg(LOG_INFO, "Starting to listen for events");
+			ready_pending = true;
+		}
 		/* Retry only after pending permission events have been answered. */
 		if (ready_pending) {
 			rc = systemd_notify_ready();
@@ -1822,6 +1834,7 @@ int main(int argc, const char *argv[])
 		}
 	}
 shutdown:
+	stop = true;
 	msg(LOG_INFO, "shutting down...");
 	/*
 	 * The main loop was the only reader that allowed same-process fanotify
@@ -1832,18 +1845,21 @@ shutdown:
 	fanotify_close_for_shutdown();
 	if (systemd_notify_stopping())
 		msg(LOG_WARNING, "Cannot notify systemd that shutdown started");
+	if (startup_pending)
+		pthread_join(database_thread, NULL);
 	wait_for_reconfigure_thread();
 	wait_for_mounts_thread();
 	shutdown_fanotify();
 	close(pfd[0].fd);
 	file_close();
-	close_database();
+	if (database_result == 0)
+		close_database();
 #ifdef HAVE_MALLINFO2
 	close_memory_report();
 #endif
 	// Reinstate the strict umask in case rpm messed with it
 	(void) umask( 0237 );
-	if (config.do_stat_report) {
+	if (config.do_stat_report && daemon_ready) {
 		FILE *f = fopen(REPORT, "w");
 		if (f == NULL)
 			msg(LOG_WARNING, "Cannot create usage report");

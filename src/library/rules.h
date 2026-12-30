@@ -89,6 +89,7 @@ static inline lnode *rules_next_node(const lnode *n)
 }
 
 int rules_append(llist *l, char *buf, unsigned int lineno) __wur;
+void rules_collect_pattern(event_t *e);
 __attribute__((hot)) decision_t rule_evaluate(lnode *r, event_t *e);
 void rules_record_hit(lnode *r);
 void rules_hits_report(FILE *f, const llist *l);

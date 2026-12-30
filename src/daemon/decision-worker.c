@@ -53,6 +53,7 @@
 #include "attr-lookup-metrics.h"
 #include "conf.h"
 #include "daemon-config.h"
+#include "daemon-state.h"
 #include "decision-config.h"
 #include "decision-context.h"
 #include "decision-defer.h"
@@ -63,6 +64,7 @@
 #include "message.h"
 #include "policy.h"
 #include "queue.h"
+#include "rules.h"
 #include "state-report.h"
 #include "worker-health.h"
 
@@ -70,11 +72,12 @@
 #define DECISION_WORKER_MAX DAEMON_CONFIG_DECISION_THREADS_MAX
 #define HEALTH_MONITOR_INTERVAL_SEC 3
 
-extern atomic_bool stop, run_stats;
+extern atomic_bool run_stats;
 extern conf_t config;
 
 struct decision_worker {
 	unsigned int id;
+	bool starting;
 	struct queue *queue;
 	struct decision_context *context;
 	pthread_t thread;
@@ -537,6 +540,7 @@ int decision_worker_pool_start(const struct decision_worker_runtime *runtime)
 	for (i = 0; i < active_decision_workers; i++) {
 		struct decision_worker *worker = &decision_workers[i];
 
+		worker->starting = true;
 		rc = pthread_create(&worker->thread, NULL,
 				    decision_worker_main, worker);
 		if (rc) {
@@ -1085,6 +1089,30 @@ static void run_decision_event(struct decision_worker *worker,
 {
 	attr_lookup_metrics_set_worker(worker->id);
 	worker_health_event_begin(&worker->health);
+	/*
+	 * Readiness can change during a queue wait or between deferred
+	 * events. Check once per startup decision so an in-flight request
+	 * keeps its original verdict and the first policy decision sees
+	 * no provisional loader matches.
+	 */
+	if (worker->starting && daemon_ready) {
+		event_finish_startup();
+		worker->starting = false;
+	}
+	if (worker->starting) {
+		event_t e = { 0 };
+
+		/* Only collect the startup sequence. Trust lookups and policy
+		 * counters must wait for a complete database. */
+		if (new_event(&event->metadata, &e) == 0)
+			rules_collect_pattern(&e);
+		reply_event(worker_runtime.fanotify_fd, &event->metadata,
+			    FAN_ALLOW, NULL);
+		if (event_subject_slot_is_unblocked(event->subject_slot))
+			event->completed_subject_slot = event->subject_slot;
+		worker_health_event_end(&worker->health);
+		return;
+	}
 	decision_timing_decision_begin(worker->id);
 	decision_timing_queue_dequeued(event->enqueue_ns);
 	make_policy_decision(event, worker_runtime.fanotify_fd,

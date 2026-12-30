@@ -1648,6 +1648,20 @@ make_decision:
 }
 
 
+/*
+ * rules_collect_pattern - advance the startup state of a newly built event.
+ * Returns nothing. Use the normal classifier without consulting trust or
+ * applying a rule. new_event() alone would leave loader matches unfinished.
+ */
+void rules_collect_pattern(event_t *e)
+{
+	static const subject_attr_t loader = {
+		.type = PATTERN, .uval = PATTERN_LD_SO_VAL
+	};
+
+	(void)subj_pattern_test(&loader, e);
+}
+
 // Returns 0 if no match, 1 if a match
 static int check_access(const lnode *r, const event_t *e)
 {

@@ -64,6 +64,17 @@ void state_report_operating_mode(FILE *f,
 		return;
 
 	fprintf(f, "Operating mode:\n");
+	switch (mode->state) {
+	case DAEMON_STARTING:
+		fputs("Daemon state: STARTING\n", f);
+		break;
+	case DAEMON_OPERATIONAL:
+		fputs("Daemon state: OPERATIONAL\n", f);
+		break;
+	case DAEMON_STOPPING:
+		fputs("Daemon state: STOPPING\n", f);
+		break;
+	}
 	fprintf(f, "Permissive: %s\n",
 		mode->permissive ? "true" : "false");
 	fprintf(f, "Integrity: %s\n",
@@ -74,7 +85,8 @@ void state_report_operating_mode(FILE *f,
 			      mode->config_effective_since);
 	write_generation_line(f, "Ruleset generation", mode->ruleset_generation,
 			      mode->ruleset_effective_since);
-	write_trust_database_generation(f, &mode->trust_db);
+	if (mode->state != DAEMON_STARTING)
+		write_trust_database_generation(f, &mode->trust_db);
 	decision_timing_control_report(f, mode->config);
 	decision_timing_history_report(f);
 }
@@ -344,7 +356,7 @@ void decision_report_metrics_reset(FILE *f, int reset)
 			      decision_config_active_effective_since());
 	write_generation_line(f, "Ruleset generation", metrics.ruleset_generation,
 			      metrics.ruleset_effective_since);
-	if (database_generation_snapshot(&trust_db) == 0)
+	if (daemon_ready && database_generation_snapshot(&trust_db) == 0)
 		write_trust_database_generation(f, &trust_db);
 
 	fprintf(f, "\nDecision outcomes:\n");

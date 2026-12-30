@@ -23,6 +23,7 @@
 #include "failure-action.h"
 #include "fanotify-fs-error.h"
 #include "notify.h"
+#include "daemon-state.h"
 #include "decision-context.h"
 #include "decision-worker.h"
 #include "policy.h"
@@ -30,8 +31,10 @@
 #include "decision-defer.h"
 #include "decision-timing.h"
 #include "event.h"
+#include "file.h"
 #include "lru.h"
 #include "process.h"
+#include "rules.h"
 #include "state-report.h"
 #include "subject.h"
 #include "systemd-notify.h"
@@ -56,6 +59,7 @@ struct test_fanotify_fs_error_info {
 #define TEST_HAVE_FAN_FS_ERROR 0
 #endif
 
+atomic_bool daemon_ready;
 extern atomic_bool run_stats;
 extern atomic_uint signal_report_requests;
 extern conf_t config;
@@ -135,6 +139,34 @@ void do_metrics_report_reset(FILE *f, int reset)
 	(void)f;
 	(void)reset;
 }
+
+static atomic_bool ready_during_collection;
+
+/*
+ * Collect the real pattern for e and optionally publish readiness before
+ * the worker replies. This places the transition inside a startup decision
+ * without sleeps. Returns nothing.
+ */
+static void test_collect_pattern(event_t *e)
+{
+	CHECK(!daemon_ready, 1, "startup decision began after readiness");
+	rules_collect_pattern(e);
+	if (atomic_exchange(&ready_during_collection, false))
+		daemon_ready = true;
+}
+
+/*
+ * LTO can inline worker calls before the linker applies --wrap. Substitute
+ * them here so the test controls readiness, needs no installed magic
+ * database and never writes to the running daemon's report files.
+ */
+#define rules_collect_pattern test_collect_pattern
+#define file_init() 0
+#define state_report_write(reason) ((void)(reason))
+#include "../daemon/decision-worker.c"
+#undef state_report_write
+#undef file_init
+#undef rules_collect_pattern
 
 /*
  * read_decision_report - capture decision_report output for assertions.
@@ -538,6 +570,7 @@ static void test_systemd_notify_full_queue(void)
 static void read_operating_mode_report(char *buf, size_t size)
 {
 	struct state_report_operating_mode mode = {
+		.state = daemon_state(),
 		.permissive = false,
 		.integrity = "sha256",
 		.reset_strategy = "manual",
@@ -608,6 +641,20 @@ static void test_operating_mode_report_order(void)
 	char report[1024];
 
 	read_operating_mode_report(report, sizeof(report));
+	CHECK(strstr(report, "Daemon state: STARTING\n"), 1,
+	      "initial state missing from operating mode");
+	CHECK(!strstr(report, "Trust database generation:"), 1,
+	      "startup reported an unpublished trust database");
+	daemon_ready = true;
+	read_operating_mode_report(report, sizeof(report));
+	CHECK(strstr(report, "Daemon state: OPERATIONAL\n"), 1,
+	      "operational state missing from operating mode");
+	stop = true;
+	read_operating_mode_report(report, sizeof(report));
+	CHECK(strstr(report, "Daemon state: STOPPING\n"), 1,
+	      "shutdown did not take precedence over readiness");
+	daemon_ready = false;
+	stop = false;
 	config_generation = strstr(report,
 				   "Config generation: 5 "
 				   "(effective since ");
@@ -1326,6 +1373,88 @@ static void test_interval_report_disable_closes_timer(void)
 }
 
 /*
+ * startup_request - enqueue a permission request for pid, path and mask.
+ * Return the worker's kernel response read from the supplied pipe.
+ */
+static unsigned int startup_request(int fd, pid_t pid, const char *path,
+				    uint64_t mask)
+{
+	struct fanotify_event_metadata meta = {
+		.pid = pid, .fd = open(path, O_RDONLY), .mask = mask
+	};
+	struct fanotify_response reply;
+
+	CHECK(meta.fd >= 0, 1, "cannot open startup test file");
+	CHECK(decision_worker_pool_enqueue(&meta, NULL) == 0, 1,
+	      "cannot enqueue startup request");
+	CHECK(read(fd, &reply, sizeof(reply)) == sizeof(reply) &&
+	      reply.fd == meta.fd, 1, "missing startup response");
+	return reply.response;
+}
+
+/*
+ * test_soft_start - replay two execs across the worker readiness boundary.
+ * One executable was opened before the marks, the other immediately after.
+ * No arguments or return value. Fail if either sequence is misclassified.
+ */
+static void test_soft_start(void)
+{
+	conf_t cfg = {
+		.decision_threads = 3, .q_size = 8, .subj_cache_size = 32,
+		.obj_cache_size = 8, .syslog_format = "rule,dec,perm,pid,:,path"
+	};
+	char rules[] = "deny perm=any pattern=ld_so : all\n"
+		       "allow perm=any all : all\n";
+	FILE *stream = fmemopen(rules, strlen(rules), "r");
+	pid_t missed = getpid(), building = getppid();
+	uint64_t mask = FAN_OPEN_EXEC_PERM | FAN_OPEN_PERM;
+	struct decision_worker_runtime runtime = { .fanotify_mask = &mask };
+	int fds[2];
+
+	/* Keep the two real proc fingerprints in distinct cache slots. */
+	while (missed % cfg.subj_cache_size == building % cfg.subj_cache_size)
+		cfg.subj_cache_size++;
+	CHECK(pipe(fds) == 0, 1, "startup pipe setup failed");
+	runtime.fanotify_fd = fds[1];
+	CHECK(stream && load_rules_from_stream(&cfg, stream) == 0, 1,
+	      "startup policy load failed");
+	fclose(stream);
+	CHECK(init_event_system(&cfg) == 0 &&
+	      decision_worker_pool_open(&cfg) == 0,
+	      1, "startup worker setup failed");
+	alarm(10);
+	CHECK(decision_worker_pool_start(&runtime) == 0, 1,
+	      "startup worker failed to start");
+	CHECK(startup_request(fds[0], building, "/proc/self/exe",
+			      FAN_OPEN_EXEC_PERM) == FAN_ALLOW, 1,
+	      "executable denied during startup");
+	CHECK(startup_request(fds[0], building, "/proc/self/exe", FAN_OPEN_PERM)
+	      == FAN_ALLOW, 1, "executable reopen denied during startup");
+
+	/* This loader request starts before readiness and finishes after it. */
+	ready_during_collection = true;
+	CHECK(startup_request(fds[0], missed, SYSTEM_LD_SO, FAN_OPEN_EXEC_PERM)
+	      == FAN_ALLOW, 1, "in-flight interpreter denied at readiness");
+	CHECK(daemon_ready, 1, "readiness did not change during collection");
+	CHECK(startup_request(fds[0], missed, SYSTEM_LD_SO, FAN_OPEN_PERM)
+	      == FAN_ALLOW, 1, "provisional loader classification survived");
+	CHECK(startup_request(fds[0], missed, "/proc/self/exe", FAN_OPEN_PERM)
+	      == FAN_ALLOW, 1, "incomplete loader classification survived");
+	CHECK(startup_request(fds[0], building, SYSTEM_LD_SO, FAN_OPEN_EXEC_PERM)
+	      == FAN_ALLOW, 1, "in-progress executable was forgotten");
+	CHECK(startup_request(fds[0], missed, SYSTEM_LD_SO, FAN_OPEN_EXEC_PERM)
+	      == FAN_DENY, 1, "direct loader execution allowed after readiness");
+	stop = true;
+	decision_worker_pool_shutdown();
+	decision_worker_pool_close();
+	destroy_event_system();
+	destroy_rules();
+	close(fds[0]);
+	close(fds[1]);
+	alarm(0);
+}
+
+/*
  * main - exercise synthetic FAN_NOFD kernel metadata.
  * Returns 0 on success. Exits with error() on test failure.
  */
@@ -1624,6 +1753,7 @@ int main(void)
 	test_shutdown_rejects_late_enqueue();
 	test_systemd_notify_runtime_gate();
 	test_systemd_notify_full_queue();
+	test_soft_start();
 
 	return 0;
 }
