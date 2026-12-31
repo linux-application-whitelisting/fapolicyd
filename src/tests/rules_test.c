@@ -962,6 +962,27 @@ static void test_pattern_outcome_rules(void)
 				  SYSTEM_LD_SO) != DENY)
 		error(1, 0, "ld_so pattern rule did not deny");
 
+	/* The exec-time branch classifies a direct loader invocation. */
+	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
+				  STATE_COLLECTING, IS_ELF|HAS_DYNAMIC,
+				  SYSTEM_LD_SO) != DENY)
+		error(1, 0, "ld_so pattern did not deny a direct loader exec");
+
+	/*
+	 * Every known runtime linker is classified, not just the native
+	 * one: a direct invocation of the i686 loader on a multilib
+	 * system used to run programs unrestricted.
+	 */
+	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
+				  STATE_COLLECTING, IS_ELF|HAS_DYNAMIC,
+				  "/usr/lib/ld-linux.so.2") != DENY)
+		error(1, 0, "ld_so pattern did not deny a direct i686 loader exec");
+
+	if (evaluate_pattern_rule("deny perm=any pattern=ld_so : all",
+				  STATE_FULL, IS_ELF|HAS_DYNAMIC,
+				  "/usr/lib/ld-linux.so.2") != DENY)
+		error(1, 0, "ld_so pattern did not deny the i686 loader");
+
 	if (evaluate_pattern_rule("deny perm=any pattern=static : all",
 				  STATE_COLLECTING, IS_ELF,
 				  "/usr/bin/static-app") != DENY)
