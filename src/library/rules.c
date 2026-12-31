@@ -1562,11 +1562,13 @@ static int path_set_match(attr_sets_entry_t *set, const char *path)
 /*
  * Test hook: unit tests cannot point /proc/<pid>/exe at the runtime
  * loader, so they install a fixed answer for the live exe
- * confirmation. NULL uses the live exe. The answer is thread local so
- * one decision worker cannot observe another worker's confirmation,
- * and production threads never write it.
+ * confirmation. NULL uses the live exe. The answer is a plain global so
+ * decision worker threads observe it: notify_test replays events
+ * through the real worker pool, and tests serialize their requests, so
+ * one answer cannot leak into another assertion. Production threads
+ * never write it, and the linker drops the setter from the daemon.
  */
-static _Thread_local const char *test_pattern_exe_value = NULL;
+static const char *test_pattern_exe_value = NULL;
 
 /*
  * set_pattern_exe_answer - install the unit test exe confirmation.

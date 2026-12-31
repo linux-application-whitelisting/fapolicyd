@@ -1442,8 +1442,26 @@ static void test_soft_start(void)
 	      == FAN_ALLOW, 1, "incomplete loader classification survived");
 	CHECK(startup_request(fds[0], building, SYSTEM_LD_SO, FAN_OPEN_EXEC_PERM)
 	      == FAN_ALLOW, 1, "in-progress executable was forgotten");
+	/*
+	 * A direct loader invocation is denied from its first open of the
+	 * program it loads, not at its own exec: at the exec event the live
+	 * exe still names the caller, which is indistinguishable from a
+	 * normal launch whose binary exec events were lost across a mark
+	 * transition. The synthetic replay cannot make /proc/<pid>/exe name
+	 * the loader, so the unit test hook stands in for the confirmation a
+	 * genuine loader run provides from its first open.
+	 */
 	CHECK(startup_request(fds[0], missed, SYSTEM_LD_SO, FAN_OPEN_EXEC_PERM)
-	      == FAN_DENY, 1, "direct loader execution allowed after readiness");
+	      == FAN_ALLOW, 1, "direct loader execution denied at its own exec");
+	{
+		extern void set_pattern_exe_answer(const char *exe);
+
+		set_pattern_exe_answer(SYSTEM_LD_SO);
+		CHECK(startup_request(fds[0], missed, "/proc/self/exe",
+				      FAN_OPEN_PERM) == FAN_DENY, 1,
+		      "direct loader execution allowed at its first open");
+		set_pattern_exe_answer(NULL);
+	}
 	stop = true;
 	decision_worker_pool_shutdown();
 	decision_worker_pool_close();
