@@ -1586,7 +1586,7 @@ static int subj_pattern_test(const subject_attr_t *s, event_t *e)
 		} else if (pinfo->state == STATE_STATIC_PARTIAL)
 			goto make_decision;
 		else if ((e->type & FAN_OPEN_EXEC_PERM) && pinfo->path1 &&
-				strcmp(pinfo->path1, SYSTEM_LD_SO) == 0) {
+				is_known_elf_interpreter(pinfo->path1)) {
 			pinfo->state = STATE_LD_SO;
 			msg(LOG_DEBUG, "pid %d ld.so exec path1=%s path2=%s",
 			    pinfo->pid, pinfo->path1 ? pinfo->path1 : "(null)",
@@ -1607,7 +1607,7 @@ static int subj_pattern_test(const subject_attr_t *s, event_t *e)
 
 		// Pattern detection is only static or not, ld.so started or
 		// not. That means everything else is normal.
-		if (strcmp(pinfo->path1, SYSTEM_LD_SO) == 0) {
+		if (is_known_elf_interpreter(pinfo->path1)) {
 			// First thing is ld.so when its used - detected above
 			pinfo->state = STATE_LD_SO;
 		msg(LOG_DEBUG, "pid %d ld.so early path1=%s path2=%s",

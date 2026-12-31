@@ -57,6 +57,7 @@ unsigned int policy_get_rules_proc_status_mask(void);
 unsigned int policy_get_syslog_proc_status_mask(void);
 int read_proc_status(pid_t pid, unsigned int fields,
 		struct proc_status_info *info);
+int is_known_elf_interpreter(const char *path);
 char *get_program_from_pid(pid_t pid, size_t blen, char *buf);
 char *get_type_from_pid(pid_t pid, size_t blen, char *buf);
 uid_t get_program_auid_from_pid(pid_t pid);
@@ -101,6 +102,8 @@ static const struct stub_file_record file_table[] = {
 	{ 30, 31, 3030, 512,  303, "/stub/bin/fourth" },
 	{ 31, 32, 3131, 512,  313, "/stub/bin/fifth" },
 	{ 40, 41, 4040, 256,  404, "/stub/bin/sixth" },
+	{ 50, 51, 5050, 4096, 505, "/usr/lib64/ld-linux-x86-64.so.2" },
+	{ 51, 52, 5151, 4096, 515, "/usr/lib/ld-linux.so.2" },
 };
 
 static pid_t traced_proc_pid = -1;
@@ -328,6 +331,18 @@ char *get_file_from_fd(int fd, pid_t pid, size_t blen, char *buf)
 uint32_t gather_elf(int fd, off_t size)
 {
 	return ((uint32_t)fd << 8) ^ (uint32_t)size;
+}
+
+/*
+ * Recognize the stub runtime linker paths like production does for the
+ * ld_so pattern and the path=ld_so keyword: the native linker and the
+ * i686 one are both known interpreters.
+ */
+int is_known_elf_interpreter(const char *path)
+{
+	return path != NULL &&
+		(strcmp(path, "/usr/lib64/ld-linux-x86-64.so.2") == 0 ||
+		 strcmp(path, "/usr/lib/ld-linux.so.2") == 0);
 }
 
 /*
@@ -1038,6 +1053,76 @@ static int test_reopen_skip_path(void)
 }
 
 /*
+ * Replay one direct loader invocation and verify the subject reaches
+ * STATE_FULL and completes its startup pattern. A loader has no interpreter
+ * of its own, so this state-machine path is the only way the subject
+ * progresses past the exec pair; a loader that is not the configured native
+ * one used to take the skip-path branch forever.
+ */
+static int check_loader_reopen_reaches_full(int fd, const char *loader_path,
+					    int base)
+{
+	struct fanotify_event_metadata meta = { 0 };
+	event_t exec = { 0 };
+	event_t reopen = { 0 };
+	event_t full = { 0 };
+
+	meta.mask = FAN_OPEN_EXEC_PERM;
+	meta.fd = fd;
+	meta.pid = 400;
+	CHECK(new_event(&meta, &exec) == 0, base + 1,
+	      "[ERROR] loader exec new_event failed");
+	CHECK(exec.s->info->state == STATE_COLLECTING, base + 2,
+	      "[ERROR] loader exec state mutated");
+
+	meta.mask = FAN_OPEN_PERM;
+	CHECK(new_event(&meta, &reopen) == 0, base + 3,
+	      "[ERROR] loader reopen new_event failed");
+	CHECK(reopen.s == exec.s, base + 4,
+	      "[ERROR] loader reopen subject cache miss");
+	CHECK(reopen.s->info->state == STATE_PARTIAL, base + 5,
+	      "[ERROR] loader reopen skipped path collection");
+	CHECK(reopen.s->info->path2 &&
+	      strcmp(reopen.s->info->path2, loader_path) == 0, base + 6,
+	      "[ERROR] loader reopen path2 not collected");
+
+	/* Any later open completes the startup pattern. */
+	meta.fd = 40;
+	CHECK(new_event(&meta, &full) == 0, base + 7,
+	      "[ERROR] loader full new_event failed");
+	CHECK(full.s == exec.s, base + 8,
+	      "[ERROR] loader full subject cache miss");
+	CHECK(full.s->info->state == STATE_FULL, base + 9,
+	      "[ERROR] loader subject never reached STATE_FULL");
+
+	return 0;
+}
+
+/*
+ * A subject whose first collected path is any known runtime linker must
+ * reach STATE_FULL. The i686 loader on a multilib system used to be
+ * recognized nowhere: the ld_so pattern never classified it, so invoking it
+ * directly ran programs unrestricted.
+ */
+static int test_loader_reopen_collects_path(void)
+{
+	CHECK(init_caches(4, 4) == 0, 40,
+	      "[ERROR:40] init_event_system failed");
+	CHECK(check_loader_reopen_reaches_full(
+		      50, "/usr/lib64/ld-linux-x86-64.so.2", 40) == 0, 41,
+	      "[ERROR:41] native loader sequence failed");
+	destroy_event_system();
+
+	CHECK(init_caches(4, 4) == 0, 42,
+	      "[ERROR:42] init_event_system failed");
+	CHECK(check_loader_reopen_reaches_full(
+		      51, "/usr/lib/ld-linux.so.2", 50) == 0, 43,
+	      "[ERROR:43] i686 loader sequence failed");
+	destroy_event_system();
+	return 0;
+}
+
+/*
  * Ensure that a tiny subject cache evicts the previous entry when a different
  * pid hashes to the same slot.
  */
@@ -1314,6 +1399,9 @@ int main(void)
 	if (rc)
 		return rc;
 	rc = test_reopen_skip_path();
+	if (rc)
+		return rc;
+	rc = test_loader_reopen_collects_path();
 	if (rc)
 		return rc;
 

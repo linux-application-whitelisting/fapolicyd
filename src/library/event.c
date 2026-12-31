@@ -972,10 +972,19 @@ int new_event(const struct fanotify_event_metadata *m, event_t *e)
 		// because it was collected on perm = execute.
 		if ((s->info->state == STATE_COLLECTING) &&
 			(e->type & FAN_OPEN_PERM) && !rc) {
-			// special branch after ld_so exec
-			// next opens will go fall trough
+			/*
+			 * Special branch after a loader exec: the next opens
+			 * fall through so the subject reaches STATE_FULL and
+			 * finishes its startup pattern. Recognize every known
+			 * runtime linker, not only the native one, or a direct
+			 * invocation of the i686 loader takes the skip-path
+			 * branch forever: a loader has no interpreter of its
+			 * own, so no later exec event completes the pattern
+			 * and the subject stays before STATE_FULL with the
+			 * caller's attributes cached.
+			 */
 			if (s->info->path1 &&
-				(strcmp(s->info->path1, SYSTEM_LD_SO) == 0))
+			    is_known_elf_interpreter(s->info->path1))
 				s->info->state = STATE_DEFAULT_REOPEN;
 			else {
 				skip_path = 1;
