@@ -32,6 +32,10 @@
 #include <sys/stat.h>
 #include "mounts.h"
 
+static int compare_mounts(void *a, void *b)
+	__nonnull ((1, 2)) __attribute_pure__;
+static void ensure_mount_index(mlist *m) __nonnull ((1));
+
 /* Return strcmp ordering for the mount nodes a and b. */
 static int compare_mounts(void *a, void *b)
 {

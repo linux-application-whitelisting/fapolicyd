@@ -3,6 +3,125 @@
  * Copyright (c) 2027 Red Hat Inc.
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+
+/*
+ * Theory of operation
+ * -------------------
+ *
+ * With per-mount permission marks, a new mount can become accessible before
+ * a userspace daemon installs its mark. Rebuilding /proc/mounts before
+ * placing that mark extends the gap. If an executable opens in the gap, its
+ * permission event is lost. A later open of its ELF interpreter on an
+ * already watched mount can then look like direct invocation of ld.so and
+ * trigger the ld_so rule. This module shortens that gap by handling
+ * individual mount attachments independently of the complete mount scan.
+ *
+ * Ownership and startup
+ * ---------------------
+ * This module owns a notification-only fanotify group and one persistent
+ * worker. fapolicyd.c supplies callbacks for attachment marking and recovery
+ * scans; notify.c continues to own the permission group. Attachment records
+ * carry mount IDs, not permission-event file descriptors, and need no reply.
+ * FAN_REPORT_MNT cannot be combined with a permission-event group, so the
+ * notification fd is separate from the fd serviced by the main event loop.
+ *
+ * Configure checks whether the target headers and libraries provide the
+ * required interfaces. mount_events_init() also probes the running kernel:
+ * statx obtains a unique mount ID, statmount queries that mount, and fanotify
+ * subscribes to FAN_MNT_ATTACH on /proc/self/ns/mnt. Header availability does
+ * not establish kernel support or vendor backports. Any initialization
+ * failure leaves the ordinary scanner in use; older build targets compile
+ * stubs that report ENOSYS without needing the optional mount interfaces.
+ *
+ * main subscribes before reading the initial mount snapshot, so attachments
+ * during initial mark installation are queued. Once the permission group
+ * and its initial marks exist, mount_events_start() publishes the callbacks
+ * and creates the worker. This happens before trust-database construction;
+ * the existing daemon startup handling governs permission decisions.
+ *
+ * From attachment to coverage
+ * ---------------------------
+ * The normal data flow is:
+ *
+ *   kernel attachment -> notification fd -> worker poll/read
+ *       -> dispatch_mount_events() -> on_attach(mount ID)
+ *       -> mount_events_query() -> filesystem/path filters
+ *       -> fanotify_mark_mount(path) on the permission group
+ *
+ * poll returns on readiness as well as timeout; processing begins when the
+ * worker is scheduled. It reads one bounded batch, validates metadata and
+ * information-record lengths, and extracts the full 64-bit mount ID.
+ * Records are copied before inspection so the decoder does not depend on
+ * input alignment. Unknown information-record types are skipped by length
+ * to allow compatible extensions.
+ *
+ * The attachment callback in fapolicyd.c queries statmount for that ID's
+ * pathname and filesystem type. Querying by ID avoids walking the pathname.
+ * Returned masks, string offsets, terminators and buffer sizes are checked
+ * before the metadata is used. The callback applies the same watch_fs and
+ * ignore_mounts checks as the scanner. Excluded filesystems therefore need
+ * no pathname lookup or permission mark. Those filter trees remain immutable
+ * until the mount workers have stopped.
+ *
+ * For an included mount, notify.c marks the returned pathname directly,
+ * using the configured mount/filesystem mark mode. An existing filesystem
+ * mark may already cover a new bind alias. There is no preliminary O_PATH
+ * open or statx identity check. Those extra operations would walk the path
+ * and delay marking after an automount wakes its waiters. statmount describes
+ * the notified mount at query time, but does not pin what the pathname will
+ * resolve to later. If another mount covers that path, the mark covers the
+ * currently resolved mount; the later attachment also generates its own
+ * notification. This is prompt pathname coverage, not a guarantee that a
+ * mount hidden by a later attachment received a mark.
+ *
+ * Pathname resolution inside fanotify_mark can itself wait for autofs.
+ * Keeping that work on a helper lets the main loop continue answering
+ * permission events, including events needed by an automount helper. Normal
+ * attachment marking does not take the mount-list mutex or wait for a full
+ * snapshot. The worker uses the shared signal mask so daemon control signals
+ * remain directed to the main/control paths.
+ *
+ * Scanning, recovery and lifetime
+ * -------------------------------
+ * /proc/mounts polling remains active. Its existing worker reads a complete
+ * snapshot, filters it, reconciles the watched paths using the AVL index,
+ * and updates list bookkeeping. Unmounting removes the kernel's mount mark;
+ * the scan retires the corresponding list node. The list is keyed by path,
+ * not mount identity. Attachment marking does not add or remove list nodes.
+ *
+ * A zero attachment-callback result means the mount was marked, excluded,
+ * or disappeared before its metadata could be obtained. Other lookup/mark
+ * failures request recovery. Queue overflow or malformed records likewise
+ * request a full snapshot through on_rescan(). Recovery uses handle_mounts()
+ * and its existing mutex to serialize with ordinary scans. Fatal read or
+ * poll failures stop notification processing after requesting recovery;
+ * ordinary mount polling remains available. A later mark cannot recreate
+ * an executable event missed before that mark was installed.
+ *
+ * The notification fd and callbacks are established before thread creation
+ * and remain unchanged until the worker joins. The owner manages the thread
+ * handle and started flag; failed belongs to the worker while it runs. The
+ * owner requests shutdown through the atomic closing flag. The 100 ms poll
+ * timeout lets an idle worker observe shutdown without another wakeup fd;
+ * it is not a processing delay or a deadline for a blocked pathname lookup.
+ * main closes the permission group before waiting for helpers, releasing
+ * pending permission waits that could otherwise deadlock shutdown. It then
+ * joins the mount workers, closes the notification fd, and finally frees
+ * the mount list and filter trees. A failed notification setup has no
+ * running worker to join.
+ *
+ * Remaining race
+ * ---------------
+ * Attachment notification does not hold an application until marking is
+ * complete. With autofs, the marking worker and application can both wait
+ * for the automount daemon, then race when it releases them. Direct marking
+ * reduces the work after that wakeup but cannot impose an ordering. Seeing
+ * the interpreter first can still deny a legitimate dynamic executable.
+ * Other executions need not encounter that watched interpreter, so the gap
+ * is not universally fail-closed. Policy enforcement remains unchanged;
+ * this mechanism reduces the unmarked interval rather than eliminating it.
+ */
+
 #include "config.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -30,7 +149,16 @@ static bool failed;
 static int (*on_attach)(uint64_t id);
 static void (*on_rescan)(void);
 
+static int process_mount_events(void) __wur;
+
 #ifdef HAVE_MOUNT_EVENTS
+static int copy_mount_string(const struct statmount *info, uint32_t offset,
+	char *out, size_t size) __nonnull ((1)) __wur
+	__attr_access ((__write_only__, 3, 4));
+static int dispatch_mount_events(const void *data, size_t len,
+	int (*attached)(uint64_t id)) __nonnull ((3)) __wur
+	__attr_access ((__read_only__, 1, 2));
+
 /* Validate an offset and copy a terminated statmount string to its caller. */
 static int copy_mount_string(const struct statmount *info, uint32_t offset,
 	char *out, size_t size)

@@ -27,6 +27,7 @@
 
 #include <stdbool.h>
 #include "avl.h"
+#include "gcc-attributes.h"
 
 typedef enum { MNT_NO_CHANGE, MNT_ADD, MNT_DELETE } change_t;
 
@@ -53,6 +54,6 @@ int mlist_find(mlist *m, const char *p);
 int mlist_append(mlist *m, const char *p);
 void mlist_reconcile(mlist *m, mlist *next);
 void mlist_clear(mlist *m);
-mnode *mlist_remove(mlist *m, mnode *prev, mnode *node);
+mnode *mlist_remove(mlist *m, mnode *prev, mnode *node) __nonnull ((1, 3));
 
 #endif
