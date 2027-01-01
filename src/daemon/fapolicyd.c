@@ -1766,15 +1766,16 @@ int main(int argc, const char *argv[])
 			}
 			if (stop)
 				continue;
+			/* Let the mount scan run while we dispatch this batch. */
+			if (pfd[0].revents & POLLPRI) {
+				msg(LOG_DEBUG, "Mount change detected");
+				maybe_start_mounts_thread(pfd[0].fd);
+			}
 			if (pfd[1].revents & POLLIN) {
 				handle_events();
 			}
 			if (pfd_count > 3 && pfd[3].revents & POLLIN) {
 				fanotify_fs_error_handle_events();
-			}
-			if (pfd[0].revents & POLLPRI) {
-				msg(LOG_DEBUG, "Mount change detected");
-				maybe_start_mounts_thread(pfd[0].fd);
 			}
 
 			// This will always need to be here as long as we
