@@ -116,6 +116,7 @@ libfapolicyd_la_SOURCES = \
 	library/string-util.h \
 	library/trust-file.c \
 	library/trust-file.h \
+	library/worker-signals.h \
 	library/filter.c \
 	library/filter.h
 

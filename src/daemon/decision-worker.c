@@ -35,6 +35,7 @@
  */
 
 #include "config.h"
+#include "worker-signals.h"
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -1765,17 +1766,10 @@ int test_notify_report_timer_fd(void)
 static void *decision_worker_main(void *arg)
 {
 	struct decision_worker *worker = arg;
-	sigset_t sigs;
 	int owns_reports = worker_owns_reports(worker);
 
 	/* This is a worker thread. Don't handle external signals. */
-	sigemptyset(&sigs);
-	sigaddset(&sigs, SIGTERM);
-	sigaddset(&sigs, SIGHUP);
-	sigaddset(&sigs, SIGUSR1);
-	sigaddset(&sigs, SIGINT);
-	sigaddset(&sigs, SIGQUIT);
-	pthread_sigmask(SIG_SETMASK, &sigs, NULL);
+	(void)set_worker_signal_mask();
 
 	if (worker == NULL || worker->queue == NULL ||
 	    worker->context == NULL)

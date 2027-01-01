@@ -44,6 +44,7 @@
  */
 
 #include "config.h"
+#include "worker-signals.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -565,7 +566,6 @@ static void *update_thread_main(void *arg)
 	int flags;
 	int poll_error_logged = 0;
 	int reader_error_logged = 0;
-	sigset_t sigs;
 	char buff[UPDATE_BUFFER_SIZE];
 	char err_buff[UPDATE_BUFFER_SIZE];
 	conf_t *config = (conf_t *)arg;
@@ -577,13 +577,7 @@ static void *update_thread_main(void *arg)
 #endif
 
 	/* This is a worker thread. Don't handle external signals. */
-	sigemptyset(&sigs);
-	sigaddset(&sigs, SIGTERM);
-	sigaddset(&sigs, SIGHUP);
-	sigaddset(&sigs, SIGUSR1);
-	sigaddset(&sigs, SIGINT);
-	sigaddset(&sigs, SIGQUIT);
-	pthread_sigmask(SIG_SETMASK, &sigs, NULL);
+	(void)set_worker_signal_mask();
 
 	if (ffd[0].fd < 0) {
 		if (preconstruct_fifo(config))

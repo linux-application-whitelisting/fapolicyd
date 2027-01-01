@@ -24,6 +24,7 @@
  */
 
 #include "config.h"
+#include "worker-signals.h"
 #include <stdio.h>
 #include <poll.h>
 #include <string.h>
@@ -610,16 +611,8 @@ static void reconfigure(void)
  */
 static void *reconfigure_thread_main(void *arg  __attribute__ ((unused)))
 {
-	sigset_t sigs;
-
 	/* This is a worker thread. Don't handle external signals. */
-	sigemptyset(&sigs);
-	sigaddset(&sigs, SIGTERM);
-	sigaddset(&sigs, SIGHUP);
-	sigaddset(&sigs, SIGUSR1);
-	sigaddset(&sigs, SIGINT);
-	sigaddset(&sigs, SIGQUIT);
-	pthread_sigmask(SIG_SETMASK, &sigs, NULL);
+	(void)set_worker_signal_mask();
 
 	reconfigure();
 	atomic_store(&reconfig_running, false);
@@ -979,16 +972,9 @@ out:
 static void *handle_mounts_thread_main(void *arg)
 {
 	int fd;
-	sigset_t sigs;
 
 	/* This is a worker thread. Don't handle external signals. */
-	sigemptyset(&sigs);
-	sigaddset(&sigs, SIGTERM);
-	sigaddset(&sigs, SIGHUP);
-	sigaddset(&sigs, SIGUSR1);
-	sigaddset(&sigs, SIGINT);
-	sigaddset(&sigs, SIGQUIT);
-	pthread_sigmask(SIG_SETMASK, &sigs, NULL);
+	(void)set_worker_signal_mask();
 
 	if (arg == NULL) {
 		atomic_store(&mounts_running, false);

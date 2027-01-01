@@ -35,6 +35,7 @@
  */
 
 #include "config.h"
+#include "worker-signals.h"
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -450,18 +451,11 @@ static int health_monitor_check_workers(uint64_t timeout_ns)
  */
 static void *health_monitor_thread_main(void *arg)
 {
-	sigset_t sigs;
 
 	(void)arg;
 
 	/* This is a worker thread. Don't handle external signals. */
-	sigemptyset(&sigs);
-	sigaddset(&sigs, SIGTERM);
-	sigaddset(&sigs, SIGHUP);
-	sigaddset(&sigs, SIGUSR1);
-	sigaddset(&sigs, SIGINT);
-	sigaddset(&sigs, SIGQUIT);
-	pthread_sigmask(SIG_SETMASK, &sigs, NULL);
+	(void)set_worker_signal_mask();
 
 	do {
 		uint64_t interval_ns = health_monitor_interval_ns();

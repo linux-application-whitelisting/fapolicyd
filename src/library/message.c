@@ -23,6 +23,7 @@
  */
 
 #include "config.h"
+#include "worker-signals.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -403,18 +404,10 @@ static void log_enqueue(int priority, const char *fmt, va_list ap)
 
 static void *log_thread_main(void *arg)
 {
-	sigset_t sigs;
-
 	(void)arg;
 
 	/* worker thread: don't handle external signals */
-	sigemptyset(&sigs);
-	sigaddset(&sigs, SIGTERM);
-	sigaddset(&sigs, SIGHUP);
-	sigaddset(&sigs, SIGUSR1);
-	sigaddset(&sigs, SIGINT);
-	sigaddset(&sigs, SIGQUIT);
-	pthread_sigmask(SIG_SETMASK, &sigs, NULL);
+	(void)set_worker_signal_mask();
 
 	for (;;) {
 		struct log_slot slot;
