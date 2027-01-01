@@ -355,6 +355,28 @@ void fanotify_close_for_shutdown(void)
 	reply_event_close_group(&fd);
 }
 
+/*
+ * fanotify_mark_mount - mark the mount currently resolved by point.
+ * Return 0 on success or -1 on error.
+ * Only call on a helper thread while the main loop services our own opens.
+ */
+int fanotify_mark_mount(const char *point)
+{
+	char *escaped_path = NULL;
+	const char *safe_path = escape_path_for_log(point, &escaped_path);
+	int rc = fanotify_mark(fd, FAN_MARK_ADD | mark_flag, mask,
+			       AT_FDCWD, point);
+
+	if (rc)
+		msg(LOG_ERR, "Error (%s) adding fanotify mark for %s",
+		    strerror(errno), safe_path);
+	else
+		msg(LOG_DEBUG, "Added %s mount point", safe_path);
+	free(escaped_path);
+	fanotify_fs_error_mark(point);
+	return rc;
+}
+
 void fanotify_update(mlist *m)
 {
 	// Make sure fanotify_init has run
@@ -372,17 +394,7 @@ void fanotify_update(mlist *m)
 							    &escaped_path);
 
 		if (cur->status == MNT_ADD) {
-			// We will trust that the mask was set correctly
-			if (fanotify_mark(fd, FAN_MARK_ADD | mark_flag,
-					mask, -1, cur->path) == -1) {
-				msg(LOG_ERR,
-				    "Error (%s) adding fanotify mark for %s",
-					strerror(errno), safe_path);
-			} else {
-				msg(LOG_DEBUG, "Added %s mount point",
-					safe_path);
-			}
-			fanotify_fs_error_mark(cur->path);
+			(void)fanotify_mark_mount(cur->path);
 		}
 
 		// Now remove the deleted mount point - NOTE: the kernel

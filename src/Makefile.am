@@ -165,6 +165,8 @@ fapolicyd_SOURCES = \
 	daemon/decision-worker.h \
 	daemon/mounts.c \
 	daemon/mounts.h \
+	daemon/mount-events.c \
+	daemon/mount-events.h \
 	daemon/notify.c \
 	daemon/notify.h \
 	daemon/state-report.c \

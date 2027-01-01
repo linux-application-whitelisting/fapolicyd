@@ -34,6 +34,7 @@ int init_fanotify(const conf_t *config, mlist *m);
 void fanotify_close_for_shutdown(void);
 void fanotify_close_on_fatal_signal(void);
 void fanotify_update(mlist *m);
+int fanotify_mark_mount(const char *point);
 void shutdown_fanotify(void);
 void fanotify_queue_report(FILE *f);
 void fanotify_queue_report_reset(FILE *f, int reset);

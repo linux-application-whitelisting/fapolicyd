@@ -35,6 +35,7 @@ trustdb_format_test trustdb_lmdb_test lru_test notify_test \
 decision_defer_test decision_config_test \
 decision_timing_report_test daemon_config_test ignore_mounts_risk_test
 check_PROGRAMS += cli_privilege_test file_cli_test rule_lint_test
+check_PROGRAMS += mount_events_test
 
 AM_CPPFLAGS = -I${top_srcdir}/src/library/
 AM_CFLAGS = -std=gnu11
@@ -119,6 +120,12 @@ notify_test_CPPFLAGS = \
 	-I${top_srcdir}/src/library/ \
 	-I${top_srcdir}/src/daemon/ \
 	-DTEST_SUBJECT_DEFER
+mount_events_test_SOURCES = mount_events_test.c test-stubs.c \
+	${top_srcdir}/src/daemon/mount-events.c
+mount_events_test_CPPFLAGS = -I${top_srcdir}/src/library/ \
+	-I${top_srcdir}/src/daemon/ -DTEST_MOUNT_EVENTS
+mount_events_test_LDADD = ${top_builddir}/src/.libs/libfapolicyd.la
+mount_events_test_LDFLAGS = -pthread
 decision_defer_test_SOURCES = decision_defer_test.c \
 	${top_srcdir}/src/library/decision-defer.c \
 	${top_srcdir}/src/library/string-util.c

@@ -170,6 +170,47 @@ if test $perm = "no"; then
 fi
 AC_CHECK_DECLS([FAN_MARK_FILESYSTEM], [], [], [[#include <linux/fanotify.h>]])
 
+dnl Check target interfaces without running privileged code on the build host.
+dnl Startup probes the running kernel as vendor backports and deployment vary.
+AC_CACHE_CHECK([for mount attachment notification interfaces],
+	[fapolicyd_cv_mount_events],
+	[AC_LINK_IFELSE(
+		[AC_LANG_PROGRAM([[
+#include <fcntl.h>
+#include <linux/mount.h>
+#include <sys/fanotify.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+		]], [[
+			struct fanotify_event_info_mnt event = {
+				.hdr.info_type = FAN_EVENT_INFO_TYPE_MNT,
+				.mnt_id = 0,
+			};
+			struct mnt_id_req req = {
+				.size = MNT_ID_REQ_SIZE_VER0,
+				.mnt_id = event.mnt_id,
+				.param = STATMOUNT_MNT_POINT | STATMOUNT_FS_TYPE,
+			};
+			struct statmount info;
+			struct statx st;
+			int fd = fanotify_init(FAN_REPORT_MNT, O_RDONLY);
+
+			return statx(AT_FDCWD, "/", AT_NO_AUTOMOUNT,
+				     STATX_MNT_ID_UNIQUE, &st) ||
+				syscall(SYS_statmount, &req, &info,
+					sizeof(info), 0) ||
+				fanotify_mark(fd, FAN_MARK_ADD | FAN_MARK_MNTNS,
+					      FAN_MNT_ATTACH, AT_FDCWD,
+					      "/proc/self/ns/mnt");
+		]])],
+		[fapolicyd_cv_mount_events=yes],
+		[fapolicyd_cv_mount_events=no])])
+if test x$fapolicyd_cv_mount_events = xyes; then
+	AC_DEFINE([HAVE_MOUNT_EVENTS], [1],
+		[Define if mount attachment notification interfaces are available])
+fi
+
 enable_fanotify_fs_error=no
 dnl FAN_FS_ERROR shutdown currently exposes a kernel close(2) hang. Keep the
 dnl monitor compiled out until the kernel problem is understood.
@@ -385,6 +426,7 @@ echo "
 `echo $LDFLAGS | fmt -w 50 | sed 's,^,                          ,'`
   __attr_access support:  $ACCESS
   __attr_dealloc_free support: $DEALLOC
+  Mount attachment notifications: $fapolicyd_cv_mount_events
   FAN_FS_ERROR monitoring: $enable_fanotify_fs_error
   systemd watchdog:      $enable_systemd_watchdog
   RPM transaction plugin: $use_rpm_plugin

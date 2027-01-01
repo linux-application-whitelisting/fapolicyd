@@ -49,6 +49,7 @@
 #include <malloc.h>
 #endif
 #include "fanotify-fs-error.h"
+#include "mount-events.h"
 #include "notify.h"
 #include "attr-lookup-metrics.h"
 #include "policy.h"
@@ -111,6 +112,7 @@ static bool pid_file_written;
 static atomic_bool reconfig_running = false;
 // Mount handling
 static atomic_bool mounts_running = false;
+static int mount_scan_fd = -1;
 
 static __noreturn void usage(void);
 
@@ -965,6 +967,33 @@ out:
 }
 
 /*
+ * mark_attached_mount - filter kernel metadata, then mark the current path.
+ * Prefer prompt coverage of the pathname over verifying the event's ID:
+ * an extra open/statx round trip after autofs wakes us delays the mark.
+ * A concurrent overmount has its own attachment notification. Full scans
+ * retain the mount-list bookkeeping and recovery path.
+ * Return nonzero if an explicit recovery scan is needed.
+ */
+static int mark_attached_mount(uint64_t id)
+{
+	struct mount_event_path path;
+
+	if (mount_events_query(id, &path))
+		return errno != ENOENT && errno != ESTALE;
+	/* Watch/ignore trees are immutable until all mount workers stop. */
+	if (!check_mount_entry(path.point, path.type))
+		return 0;
+	return fanotify_mark_mount(path.point) != 0;
+}
+
+/* Run a recovery snapshot off the main permission-event loop. */
+static void rescan_mount_events(void)
+{
+	if (handle_mounts(mount_scan_fd))
+		msg(LOG_ERR, "Mount notification recovery scan failed");
+}
+
+/*
  * handle_mounts_thread_main - run mount processing outside event loop.
  * @arg: pointer to a heap-allocated file descriptor integer.
  * Returns NULL.
@@ -1658,9 +1687,18 @@ int main(int argc, const char *argv[])
 		exit(1);
 	}
 	pfd[0].events = POLLPRI;
+	mount_scan_fd = pfd[0].fd;
+	/* Subscribe first so attachments during the initial scan are queued. */
+	if (strcmp(mounts, MOUNTS_FILE) == 0) {
+		if (mount_events_init() < 0)
+			msg(LOG_INFO,
+			    "Mount notifications unavailable (%s); using scans",
+			    strerror(errno));
+	}
 	if (handle_mounts(pfd[0].fd)) {
 		msg(LOG_ERR, "Cannot initialize watched mount list");
 		close(pfd[0].fd);
+		mount_events_close();
 		file_close();
 		destroy_event_system();
 		destroy_rules();
@@ -1672,6 +1710,11 @@ int main(int argc, const char *argv[])
 	}
 	pfd[1].fd = init_fanotify(&config, m);
 	pfd[1].events = POLLIN;
+	if (mount_events_start(mark_attached_mount, rescan_mount_events)) {
+		mount_events_close();
+		msg(LOG_DEBUG, "Using mount scans without a notification worker");
+	} else
+		msg(LOG_INFO, "Mount attachment notifications enabled");
 	/*
 	 * Without a signal fd, SIGTERM can run its handler after main tests
 	 * stop but before the untimed poll begins. No polled descriptor then
@@ -1836,6 +1879,7 @@ shutdown:
 		pthread_join(database_thread, NULL);
 	wait_for_reconfigure_thread();
 	wait_for_mounts_thread();
+	mount_events_close();
 	shutdown_fanotify();
 	close(pfd[0].fd);
 	file_close();
