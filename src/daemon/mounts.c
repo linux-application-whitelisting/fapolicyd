@@ -32,24 +32,38 @@
 #include <sys/stat.h>
 #include "mounts.h"
 
-void mlist_create(mlist *m)
+/* Return strcmp ordering for the mount nodes a and b. */
+static int compare_mounts(void *a, void *b)
 {
-        m->head = NULL;
-        m->cur = NULL;
+	return strcmp(((mnode *)a)->path, ((mnode *)b)->path);
 }
 
-static void mlist_last(mlist *m)
+/*
+ * ensure_mount_index - index the active list once without allocation.
+ * The first node for a duplicate path remains the lookup target.
+ * Takes the mount list and returns nothing.
+ */
+static void ensure_mount_index(mlist *m)
 {
-	register mnode* window;
+	mnode *node;
 
-	if (m->head == NULL)
+	if (m->indexed)
 		return;
+	for (node = m->head; node; node = node->next) {
+		avl_t *existing = avl_insert(&m->index, &node->avl);
+		(void)existing;
+	}
+	m->indexed = true;
+}
 
-	window = m->head;
-	while (window->next)
-		window = window->next;
-
-	m->cur = window;
+/* Initialize an empty list and index. Takes a list and returns nothing. */
+void mlist_create(mlist *m)
+{
+	m->head = NULL;
+	m->tail = NULL;
+	m->cur = NULL;
+	avl_init(&m->index, compare_mounts);
+	m->indexed = false;
 }
 
 // Returns 0 on success and 1 on error
@@ -58,7 +72,7 @@ int mlist_append(mlist *m, const char *p)
         mnode* newnode;
 
 	if (m && p) {
-		newnode = malloc(sizeof(mnode));
+		newnode = calloc(1, sizeof(mnode));
 		if (newnode == NULL)
 			return 1;
 		newnode->path = strdup(p);
@@ -71,16 +85,20 @@ int mlist_append(mlist *m, const char *p)
 		return 1;
 
 	newnode->next = NULL;
-	mlist_last(m);
 
 	// if we are at top, fix this up
 	if (m->head == NULL)
 		m->head = newnode;
 	else    // Otherwise add pointer to newnode
-		m->cur->next = newnode;
+		m->tail->next = newnode;
 
 	// make newnode current
 	m->cur = newnode;
+	m->tail = newnode;
+	if (m->indexed) {
+		avl_t *existing = avl_insert(&m->index, &newnode->avl);
+		(void)existing;
+	}
 
 	return 0;
 }
@@ -103,6 +121,10 @@ void mlist_reconcile(mlist *m, mlist *next)
 	if (m == NULL || next == NULL)
 		return;
 
+	ensure_mount_index(m);
+	/* No staged index is needed after ownership is transferred. */
+	avl_init(&next->index, compare_mounts);
+	next->indexed = false;
 	mlist_mark_all_deleted(m);
 	node = next->head;
 	while (node) {
@@ -114,16 +136,19 @@ void mlist_reconcile(mlist *m, mlist *next)
 			free((void *)node->path);
 			free(node);
 		} else {
-			mlist_last(m);
 			if (m->head == NULL)
 				m->head = node;
 			else
-				m->cur->next = node;
+				m->tail->next = node;
 			m->cur = node;
+			m->tail = node;
+			avl_t *existing = avl_insert(&m->index, &node->avl);
+			(void)existing;
 		}
 		node = following;
 	}
 	next->head = NULL;
+	next->tail = NULL;
 	next->cur = NULL;
 	m->cur = m->head;
 }
@@ -159,15 +184,40 @@ void mlist_mark_all_deleted(mlist *m)
 
 int mlist_find(mlist *m, const char *p)
 {
-	register mnode *n = m->head;
-	while (n) {
-		if (strcmp(p, n->path) == 0) {
-			m->cur = n;
-			return 1;
-		}
-		n = n->next;
+	mnode key = { .path = p };
+	mnode *found;
+
+	ensure_mount_index(m);
+	found = (mnode *)avl_search(&m->index, &key.avl);
+	if (found) {
+		m->cur = found;
+		return 1;
 	}
 	return 0;
+}
+
+/*
+ * mlist_remove - unlink and free node, updating the list and active index.
+ * Call for a deleted node after reconciliation. prev is its predecessor
+ * or NULL for the head. Return the successor.
+ */
+mnode *mlist_remove(mlist *m, mnode *prev, mnode *node)
+{
+	mnode *next = node->next;
+
+	if (m->indexed && avl_search(&m->index, &node->avl) == &node->avl) {
+		avl_t *removed = avl_remove(&m->index, &node->avl);
+		(void)removed;
+	}
+	if (prev)
+		prev->next = next;
+	else
+		m->head = next;
+	if (m->tail == node)
+		m->tail = prev;
+	free((void *)node->path);
+	free(node);
+	return next;
 }
 
 void mlist_clear(mlist *m)
@@ -182,6 +232,5 @@ void mlist_clear(mlist *m)
 		free((void *)current);
 		current=nextnode;
 	}
-	m->head = NULL;
-	m->cur = NULL;
+	mlist_create(m);
 }

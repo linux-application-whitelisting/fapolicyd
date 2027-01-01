@@ -364,7 +364,7 @@ void fanotify_update(mlist *m)
 	if (m->head == NULL)
 		return;
 
-	mnode *cur = m->head, *prev = NULL, *temp;
+	mnode *cur = m->head, *prev = NULL;
 
 	while (cur) {
 		char *escaped_path = NULL;
@@ -390,17 +390,7 @@ void fanotify_update(mlist *m)
 		// here is update the bookkeeping.
 		if (cur->status == MNT_DELETE) {
 			msg(LOG_DEBUG, "Deleted %s mount point", safe_path);
-			temp = cur->next;
-
-			if (cur == m->head)
-				m->head = temp;
-			else
-				prev->next = temp;
-
-			free((void *)cur->path);
-			free((void *)cur);
-
-			cur = temp;
+			cur = mlist_remove(m, prev, cur);
 		} else {
 			prev = cur;
 			cur = cur->next;

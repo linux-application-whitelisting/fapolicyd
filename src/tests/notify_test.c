@@ -444,6 +444,30 @@ static void test_mount_list_reconcile(void)
 	CHECK(mlist_first(&next) == NULL, 192,
 	      "[ERROR:192] replacement list retained transferred nodes");
 
+	/* Deleting an indexed node must not leave a searchable freed path. */
+	mlist_remove(&current, NULL, current.head);
+	CHECK(!mlist_find(&current, "/old"), 210,
+	      "deleted mount remained in the active index");
+	CHECK(mlist_find(&current, "/kept"), 211,
+	      "deleting the head lost a retained mount");
+	mnode *kept = current.cur;
+	CHECK(mlist_append(&next, "/kept") == 0, 212,
+	      "cannot stage another mount snapshot");
+	/* Also support a staged snapshot that a caller has already searched. */
+	CHECK(mlist_find(&next, "/kept"), 213,
+	      "cannot search the staged snapshot");
+	mlist_reconcile(&current, &next);
+	CHECK(mlist_find(&current, "/kept") && current.cur == kept, 214,
+	      "reconciliation replaced an unchanged active node");
+	CHECK(current.tail->status == MNT_DELETE, 215,
+	      "missing tail was not marked for deletion");
+	mlist_remove(&current, current.head, current.tail);
+	CHECK(!mlist_find(&current, "/new"), 216,
+	      "deleted tail remained in the active index");
+	CHECK(mlist_append(&current, "/after") == 0 &&
+	      current.head->next == current.tail &&
+	      mlist_find(&current, "/after"), 217,
+	      "append after tail deletion broke the list or index");
 	mlist_clear(&current);
 	mlist_clear(&next);
 }

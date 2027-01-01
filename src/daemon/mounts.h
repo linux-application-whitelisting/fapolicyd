@@ -25,9 +25,13 @@
 #ifndef MOUNTS_HEADER
 #define MOUNTS_HEADER
 
+#include <stdbool.h>
+#include "avl.h"
+
 typedef enum { MNT_NO_CHANGE, MNT_ADD, MNT_DELETE } change_t;
 
 typedef struct _mnode{
+	avl_t avl;           // Intrusive index node must be first
 	const char *path;
 	change_t status;
 	struct _mnode *next;  // Next node pointer
@@ -35,6 +39,9 @@ typedef struct _mnode{
 
 typedef struct {
 	mnode *head;          // List head
+	mnode *tail;          // Constant-time append
+	avl_tree_t index;
+	bool indexed;        // Staged snapshots do not build an index
 	mnode *cur;           // Pointer to current node
 } mlist;
 
@@ -46,5 +53,6 @@ int mlist_find(mlist *m, const char *p);
 int mlist_append(mlist *m, const char *p);
 void mlist_reconcile(mlist *m, mlist *next);
 void mlist_clear(mlist *m);
+mnode *mlist_remove(mlist *m, mnode *prev, mnode *node);
 
 #endif
